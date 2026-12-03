@@ -153,7 +153,18 @@ class NodesPage(Page):
         self.header = ft.Column(
             [
                 ft.Row(
-                    [self.h_dot, w.mono(node.name, size=22, weight=ft.FontWeight.W_600, selectable=True), self.h_status],
+                    [
+                        self.h_dot,
+                        w.mono(node.name, size=22, weight=ft.FontWeight.W_600, selectable=True),
+                        self.h_status,
+                        ft.Container(expand=True),
+                        ft.TextButton(
+                            "Show in topology",
+                            icon=ft.Icons.HUB_OUTLINED,
+                            tooltip="The topics this node publishes and subscribes to, and the nodes on their other end",
+                            on_click=lambda e, name=node.name: self.app.open_topology(name),
+                        ),
+                    ],
                     spacing=12,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),

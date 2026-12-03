@@ -20,6 +20,7 @@ from .nodes import NodesPage
 from .overview import OverviewPage
 from .services import ServicesPage
 from .topics import TopicsPage
+from .topology import TopologyPage
 from .traces import TracesPage
 
 log = logging.getLogger("zenode_monitor")
@@ -45,13 +46,21 @@ class App:
         self.file_picker = ft.FilePicker()
 
         self.connect_view = ConnectView(self)
+        self.nodes_page = NodesPage(self)
+        self.topics_page = TopicsPage(self)
+        self.topology_page = TopologyPage(self)
+        self.services_page = ServicesPage(self)
+        self.logs_page = LogsPage(self)
+        self.traces_page = TracesPage(self)
+        # In the order of the rail's destinations.
         self.pages: list[Any] = [
             OverviewPage(self),
-            NodesPage(self),
-            TopicsPage(self),
-            ServicesPage(self),
-            LogsPage(self),
-            TracesPage(self),
+            self.nodes_page,
+            self.topics_page,
+            self.topology_page,
+            self.services_page,
+            self.logs_page,
+            self.traces_page,
         ]
         self.index = 0
 
@@ -110,6 +119,9 @@ class App:
                 ),
                 ft.NavigationRailDestination(
                     icon=ft.Icons.SENSORS_OUTLINED, selected_icon=ft.Icons.SENSORS, label="Topics"
+                ),
+                ft.NavigationRailDestination(
+                    icon=ft.Icons.HUB_OUTLINED, selected_icon=ft.Icons.HUB, label="Topology"
                 ),
                 ft.NavigationRailDestination(
                     icon=ft.Icons.BOLT_OUTLINED, selected_icon=ft.Icons.BOLT, label="Services"
@@ -203,17 +215,25 @@ class App:
         self.current.refresh(None)
         self.page.update()
 
+    def _show_page(self, page: Any) -> None:
+        self.show(self.pages.index(page))
+
     def open_node(self, name: str) -> None:
-        self.pages[1].select(name)
-        self.show(1)
+        self.nodes_page.select(name)
+        self._show_page(self.nodes_page)
 
     def open_topic(self, key: str) -> None:
-        self.pages[2].select(key)
-        self.show(2)
+        self.topics_page.select(key)
+        self._show_page(self.topics_page)
+
+    def open_topology(self, focus: str | None = None) -> None:
+        """Show the wiring, of only ``focus`` and its neighbours if given."""
+        self.topology_page.select(focus)
+        self._show_page(self.topology_page)
 
     def open_service(self, key: str) -> None:
-        self.pages[3].select(key)
-        self.show(3)
+        self.services_page.select(key)
+        self._show_page(self.services_page)
 
     def open_trace(self, text: str) -> None:
         """Show the trace named by a trace id or a whole traceparent."""
@@ -221,11 +241,11 @@ class App:
         if trace_id is None:
             self.notify("That is not a valid trace id", "warn")
             return
-        self.pages[5].select(trace_id, sampled="-" not in text or tracing.is_sampled(text))
-        self.show(5)
+        self.traces_page.select(trace_id, sampled="-" not in text or tracing.is_sampled(text))
+        self._show_page(self.traces_page)
 
     def open_log(self, record: Any) -> None:
-        self.pages[4].open_record(record)
+        self.logs_page.open_record(record)
 
     # -- feedback ----------------------------------------------------------------
 
@@ -301,7 +321,7 @@ class App:
             self.page.update()  # something touched is not mounted yet: redraw it all
 
     def _refresh_log_badge(self) -> bool:
-        if self.current is self.pages[4]:
+        if self.current is self.logs_page:
             self._logs_seen = self.store.logs_appended
         unseen = min(max(self.store.logs_appended - self._logs_seen, 0), 100)
         if unseen == self._badge_shown:
