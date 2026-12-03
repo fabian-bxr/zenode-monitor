@@ -11,7 +11,7 @@ import heapq
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from .state import Store, intersects
+from .state import Store, index_topics, intersects
 
 NODE, TOPIC = "node", "topic"
 SWEEPS = 8
@@ -34,8 +34,10 @@ class Vertex:
     kind: str
     name: str
     """Node name or topic key."""
+    alive: bool = True
+    """False for a node that went offline, and for a topic only offline nodes use."""
     matched: bool = True
-    """Topics only: False when nothing publishes a matching key."""
+    """Topics only: False when no running node publishes a matching key."""
     services: tuple[str, ...] = ()
     """Nodes only: keys of the services it serves, system services left out."""
 
@@ -48,28 +50,35 @@ class Graph:
 
 
 def build_graph(store: Store, include_system: bool = False, focus: str | None = None) -> Graph:
-    """The wiring of the running nodes.
+    """The wiring of every node seen since connecting.
+
+    Running nodes are wired by the store's topic index. Nodes that went offline
+    keep the topics they last announced, with ``alive=False``, so their place in
+    the system stays visible.
 
     ``focus`` names a node: only it, the topics it touches and the nodes on the
-    other end of those topics are kept. A node that is gone gives an empty graph.
+    other end of those topics are kept. An unknown node gives an empty graph.
     """
-    topics = [t for t in store.topics.values() if include_system or not t.system]
+    every = index_topics(store.nodes.values())
+    topics = [t for t in every.values() if include_system or not t.system]
     concrete = [t for t in topics if not t.wildcard]
-    # The store already lists a wildcard subscriber on every concrete key it matches,
-    # so the wildcard itself is only worth a vertex when it matched nothing.
+    # Every concrete key already lists the wildcard subscribers it matches, so a
+    # wildcard is only worth a vertex of its own when it matched nothing.
     topics = [t for t in topics if not t.wildcard or not any(intersects(t.key, c.key) for c in concrete)]
 
     vertices: dict[str, Vertex] = {}
     for node in store.nodes.values():
-        if not node.alive:
-            continue
         serves = node.info.serves if node.info is not None else []
         services = tuple(sorted(s.key for s in serves if not store.is_system_service(s.key)))
-        vertices[node_id(node.name)] = Vertex(node_id(node.name), NODE, node.name, services=services)
+        nid = node_id(node.name)
+        vertices[nid] = Vertex(nid, NODE, node.name, alive=node.alive, services=services)
     edges: set[Edge] = set()
     for t in topics:
         tid = topic_id(t.key)
-        vertices[tid] = Vertex(tid, TOPIC, t.key, matched=t.matched)
+        running = store.topics.get(t.key)
+        vertices[tid] = Vertex(
+            tid, TOPIC, t.key, alive=running is not None, matched=running is None or running.matched
+        )
         edges.update((node_id(n), tid) for n in t.publishers)
         edges.update((tid, node_id(n)) for n in t.subscribers)
 

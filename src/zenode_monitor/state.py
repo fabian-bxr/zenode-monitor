@@ -11,6 +11,7 @@ import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from collections.abc import Iterable
 from typing import Any
 
 import zenoh
@@ -357,38 +358,17 @@ class Store:
     # -- derived indexes -----------------------------------------------------
 
     def _reindex(self) -> None:
-        topics: dict[str, TopicEntry] = {}
+        running = [n for n in self.nodes.values() if n.alive]
         services: dict[str, ServiceEntry] = {}
-        for node in self.nodes.values():
-            if node.info is None or not node.alive:
+        for node in running:
+            if node.info is None:
                 continue
-            for entities, attr in ((node.info.publishes, "publishers"), (node.info.subscribes, "subscribers")):
-                for e in entities:
-                    entry = topics.get(e.key)
-                    if entry is None:
-                        entry = topics[e.key] = TopicEntry(
-                            e.key, system=bool(_SYSTEM_KEY.search(e.key))
-                        )
-                    getattr(entry, attr).add(node.name)
-                    entry.schema_name = entry.schema_name or e.schema_name
-                    if attr == "publishers" or not entry.flags:
-                        entry.flags = list(e.flags)
             for s in node.info.serves:
                 svc = services.get(s.key)
                 if svc is None:
                     svc = services[s.key] = ServiceEntry(s.key, s)
                 svc.nodes.add(node.name)
-        # A wildcard subscription (sensors/*/range) and the concrete keys it matches are
-        # separate entries; let each show the other side's nodes.
-        for wild in [t for t in topics.values() if t.wildcard]:
-            for other in topics.values():
-                if other is wild or other.wildcard or not intersects(wild.key, other.key):
-                    continue
-                wild.publishers |= other.publishers
-                other.subscribers |= wild.subscribers
-        for entry in topics.values():
-            entry.matched = bool(entry.publishers)
-        self.topics, self.services = topics, services
+        self.topics, self.services = index_topics(running), services
         self.dirty.update({"topics", "services"})
 
     # -- summaries -----------------------------------------------------------
@@ -404,6 +384,34 @@ class Store:
 
     def is_system_service(self, key: str) -> bool:
         return bool(_SYSTEM_KEY.search(key))
+
+
+def index_topics(nodes: Iterable[Node]) -> dict[str, TopicEntry]:
+    """Every topic ``nodes`` publish or subscribe to, with who is on each side."""
+    topics: dict[str, TopicEntry] = {}
+    for node in nodes:
+        if node.info is None:
+            continue
+        for entities, attr in ((node.info.publishes, "publishers"), (node.info.subscribes, "subscribers")):
+            for e in entities:
+                entry = topics.get(e.key)
+                if entry is None:
+                    entry = topics[e.key] = TopicEntry(e.key, system=bool(_SYSTEM_KEY.search(e.key)))
+                getattr(entry, attr).add(node.name)
+                entry.schema_name = entry.schema_name or e.schema_name
+                if attr == "publishers" or not entry.flags:
+                    entry.flags = list(e.flags)
+    # A wildcard subscription (sensors/*/range) and the concrete keys it matches are
+    # separate entries; let each show the other side's nodes.
+    for wild in [t for t in topics.values() if t.wildcard]:
+        for other in topics.values():
+            if other is wild or other.wildcard or not intersects(wild.key, other.key):
+                continue
+            wild.publishers |= other.publishers
+            other.subscribers |= wild.subscribers
+    for entry in topics.values():
+        entry.matched = bool(entry.publishers)
+    return topics
 
 
 def _previous(health: NodeHealth | None, metric: str) -> float | None:

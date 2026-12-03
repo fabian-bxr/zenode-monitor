@@ -33,6 +33,7 @@ LANE_GAP = 14
 """Spacing of the lanes under the picture that back edges run along."""
 PAD = 24
 ARROW = 7
+OFFLINE_OPACITY = 0.45
 MIN_FIT = 0.55
 """Fitting never zooms out further than this; below it the labels are unreadable."""
 ALL = "__all__"
@@ -273,7 +274,7 @@ class TopologyPage(Page):
             self._refresh_focus_options()
             graph = topology.build_graph(store, bool(self.system.value), self.focus)
             if self.focus is not None and not graph.vertices:
-                self.select(None)  # the focused node left
+                self.select(None)  # a node this store has never seen
                 graph = topology.build_graph(store, bool(self.system.value))
             if graph != self.graph:
                 self._build(graph)
@@ -289,9 +290,7 @@ class TopologyPage(Page):
         return changed
 
     def _refresh_focus_options(self) -> None:
-        names = sorted(n.name for n in self.store.nodes.values() if n.alive)
-        if self.focus is not None and self.focus not in names:
-            names.append(self.focus)  # keep it selectable until the graph notices it left
+        names = sorted(self.store.nodes)
         self.focus_dd.options = [ft.DropdownOption(key=ALL, text="All nodes")] + [
             ft.DropdownOption(key=n, text=n) for n in names
         ]
@@ -314,16 +313,17 @@ class TopologyPage(Page):
         self.graph = graph
         self.dots.clear()
         self._status_shown.clear()
-        nodes = sum(1 for v in graph.vertices.values() if v.kind == topology.NODE)
-        topics = len(graph.vertices) - nodes
-        self.summary.value = f"{nodes} node{'s' if nodes != 1 else ''} · {topics} topic{'s' if topics != 1 else ''}"
+        nodes = [v for v in graph.vertices.values() if v.kind == topology.NODE]
+        offline = sum(1 for v in nodes if not v.alive)
+        topics = len(graph.vertices) - len(nodes)
+        self.summary.value = (
+            f"{len(nodes)} node{'s' if len(nodes) != 1 else ''}"
+            + (f" ({offline} offline)" if offline else "")
+            + f" · {topics} topic{'s' if topics != 1 else ''}"
+        )
 
         if not graph.vertices:
-            self.empty.content = w.empty_state(
-                ft.Icons.HUB_OUTLINED,
-                "No running nodes",
-                "Every node the monitor has seen has stopped. The wiring shows up again when one starts.",
-            )
+            self.empty.content = w.empty_state(ft.Icons.HUB_OUTLINED, "Nothing to show")
             self.empty.visible, self.viewer.visible = True, False
             return
         self.empty.visible, self.viewer.visible = False, True
@@ -334,11 +334,8 @@ class TopologyPage(Page):
         shapes: list[cv.Shape] = []
         for edge in graph.edges:
             curve, head = edge_path(pic, edge, lay.routes.get(edge, []))
-            unmatched = not graph.vertices[edge[0]].matched
-            pair = (
-                cv.Path(curve, paint=_edge_paint(unmatched)),
-                cv.Path(head, paint=_head_paint(unmatched)),
-            )
+            style = _edge_style(graph, edge)
+            pair = (cv.Path(curve, paint=_edge_paint(style)), cv.Path(head, paint=_head_paint(style)))
             self.edges[edge] = pair
             shapes += pair
         self.canvas.shapes = shapes
@@ -357,8 +354,14 @@ class TopologyPage(Page):
 
     def _node_box(self, v: Vertex) -> ft.Container:
         dot = self.dots[v.name] = w.dot()
-        detail = f"serves {len(v.services)} service{'s' if len(v.services) != 1 else ''}" if v.services else "node"
-        tooltip = "\n".join([f"Open node {v.name}", *(f"  {short_key(s, self.store.namespace)}" for s in v.services)])
+        if not v.alive:
+            detail = "offline"
+        elif v.services:
+            detail = f"serves {len(v.services)} service{'s' if len(v.services) != 1 else ''}"
+        else:
+            detail = "node"
+        title = f"Open node {v.name}" + ("" if v.alive else " (offline; wired as it last announced)")
+        tooltip = "\n".join([title, *(f"  {short_key(s, self.store.namespace)}" for s in v.services)])
         return ft.Container(
             content=ft.Row(
                 [
@@ -379,6 +382,7 @@ class TopologyPage(Page):
             bgcolor=w.PANEL,
             border=ft.Border.all(1, w.LINE),
             border_radius=10,
+            opacity=1.0 if v.alive else OFFLINE_OPACITY,
             tooltip=tooltip,
             ink=True,
             on_click=lambda e, name=v.name: self.app.open_node(name),
@@ -392,6 +396,8 @@ class TopologyPage(Page):
         tooltip = v.name + (f"\n{schema}" if schema else "")
         if not v.matched:
             tooltip += "\nNo running node publishes a matching key."
+        if not v.alive:
+            tooltip += "\nOnly offline nodes use this topic."
         return ft.Container(
             content=w.mono(
                 short_key(v.name, self.store.namespace),
@@ -405,6 +411,7 @@ class TopologyPage(Page):
             bgcolor=ft.Colors.SURFACE_CONTAINER_HIGH,
             border=ft.Border.all(1, color or w.LINE),
             border_radius=TOPIC_H / 2,
+            opacity=1.0 if v.alive else OFFLINE_OPACITY,
             tooltip=tooltip,
             ink=True,
             on_click=lambda e, key=v.name: self.app.open_topic(key),
@@ -418,9 +425,9 @@ class TopologyPage(Page):
         for (s, t), (curve, head) in self.edges.items():
             if vid not in (s, t):
                 continue
-            unmatched = not self.graph.vertices[s].matched
-            curve.paint = _edge_paint(unmatched, on)
-            head.paint = _head_paint(unmatched, on)
+            style = _edge_style(self.graph, (s, t))
+            curve.paint = _edge_paint(style, on)
+            head.paint = _head_paint(style, on)
         self.canvas.update()
 
 
@@ -428,18 +435,29 @@ def _hovered(e: Any) -> bool:
     return e.data in (True, "true")
 
 
-def _edge_paint(unmatched: bool, highlight: bool = False) -> ft.Paint:
+NORMAL, UNMATCHED, OFFLINE = "normal", "unmatched", "offline"
+
+
+def _edge_style(graph: Graph, edge: Edge) -> str:
+    src, dst = graph.vertices[edge[0]], graph.vertices[edge[1]]
+    if not (src.alive and dst.alive):
+        return OFFLINE
+    return NORMAL if src.matched else UNMATCHED
+
+
+_EDGE_COLOR = {NORMAL: ft.Colors.OUTLINE, UNMATCHED: w.AMBER, OFFLINE: w.LINE}
+_EDGE_DASH = {NORMAL: None, UNMATCHED: [5, 4], OFFLINE: [2, 4]}
+
+
+def _edge_paint(style: str, highlight: bool = False) -> ft.Paint:
     return ft.Paint(
-        color=ft.Colors.PRIMARY if highlight else (w.AMBER if unmatched else ft.Colors.OUTLINE),
+        color=ft.Colors.PRIMARY if highlight else _EDGE_COLOR[style],
         stroke_width=2.4 if highlight else 1.4,
         style=ft.PaintingStyle.STROKE,
         stroke_cap=ft.StrokeCap.ROUND,
-        stroke_dash_pattern=[5, 4] if unmatched else None,
+        stroke_dash_pattern=_EDGE_DASH[style],
     )
 
 
-def _head_paint(unmatched: bool, highlight: bool = False) -> ft.Paint:
-    return ft.Paint(
-        color=ft.Colors.PRIMARY if highlight else (w.AMBER if unmatched else ft.Colors.OUTLINE),
-        style=ft.PaintingStyle.FILL,
-    )
+def _head_paint(style: str, highlight: bool = False) -> ft.Paint:
+    return ft.Paint(color=ft.Colors.PRIMARY if highlight else _EDGE_COLOR[style], style=ft.PaintingStyle.FILL)

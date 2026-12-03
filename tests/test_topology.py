@@ -97,12 +97,30 @@ def test_services_listed_on_their_node_without_system_ones():
     assert g.vertices[N("a")].services == ("ns/arm", "ns/reset")
 
 
-def test_nodes_that_left_are_dropped():
-    s = store(a={"pub": ["ns/t"]}, b={"sub": ["ns/t"]})
-    s.on_presence("b", False)
+def test_offline_nodes_keep_their_last_wiring():
+    s = store(a={"pub": ["ns/t", "ns/only_a"]}, b={"sub": ["ns/t"]}, c={"sub": ["ns/only_a"]})
+    s.on_presence("a", False)
+    s.on_presence("c", False)
     g = build_graph(s)
-    assert N("b") not in g.vertices
-    assert g.edges == [(N("a"), T("ns/t"))]
+    assert g.vertices[N("a")].alive is False
+    assert g.vertices[N("b")].alive is True
+    assert (N("a"), T("ns/t")) in g.edges
+    # b still runs and listens on t, but nothing running publishes it any more.
+    assert g.vertices[T("ns/t")].alive is True
+    assert g.vertices[T("ns/t")].matched is False
+    # Only offline nodes touch only_a: dimmed, not flagged as unmatched.
+    assert g.vertices[T("ns/only_a")].alive is False
+    assert g.vertices[T("ns/only_a")].matched is True
+    assert (T("ns/only_a"), N("c")) in g.edges
+
+
+def test_offline_node_without_descriptor_is_a_lone_box():
+    s = Store()
+    s.on_presence("ghost", True)
+    s.on_presence("ghost", False)
+    g = build_graph(s)
+    assert g.vertices[N("ghost")].alive is False
+    assert g.edges == []
 
 
 def test_focus_keeps_direct_neighbours_only():
@@ -110,6 +128,8 @@ def test_focus_keeps_direct_neighbours_only():
     assert set(build_graph(s, focus="b").vertices) == {N("a"), T("ns/t1"), N("b"), T("ns/t2"), N("c")}
     assert set(build_graph(s, focus="a").vertices) == {N("a"), T("ns/t1"), N("b")}
     assert set(build_graph(s, focus="d").vertices) == {N("d"), T("ns/x")}
+    s.on_presence("a", False)
+    assert set(build_graph(s, focus="a").vertices) == {N("a"), T("ns/t1"), N("b")}
     assert build_graph(s, focus="gone") == Graph()
 
 
