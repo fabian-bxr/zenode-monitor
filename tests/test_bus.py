@@ -2,12 +2,13 @@ import asyncio
 import json
 
 from pydantic import BaseModel
-from zenode import Node, Service, Topic, TopicSet, every, publish, serve
+from zenode import Node, Service, Topic, TopicSet, every, publish, serve, subscribe
 from zenode.testing import harness, local_transport
 
 from zenode_monitor.bus import MonitorBus
 from zenode_monitor.profiles import Profile, ProfileBook
 from zenode_monitor.state import Store
+from zenode_monitor.tracing import is_sampled, parse_trace_id
 
 
 class Num(BaseModel):
@@ -104,3 +105,66 @@ def test_profile_from_toml(tmp_path):
     cfg.write_text('[transport]\nnamespace = "rover"\nshared_memory = true\n')
     p = Profile.from_toml(str(cfg))
     assert p.namespace == "rover" and p.shared_memory and p.mode == "peer"
+
+
+class Relay(Node):
+    name = "relay"
+    health_interval = 0.2
+    out = publish(Topic("demo/relayed", Num))
+
+    @subscribe(Topic("demo/traced", Num, trace=True))
+    async def on_traced(self, msg: Num) -> None:
+        self.out.put(msg)
+
+
+class Sink(Node):
+    name = "sink"
+    health_interval = 0.2
+    seen = 0
+
+    @subscribe(Topic("demo/relayed", Num))
+    async def on_relayed(self, msg: Num) -> None:
+        self.seen += 1
+
+
+class Source(Node):
+    name = "source"
+    health_interval = 0.2
+    out = publish(Topic("demo/traced", Num, trace=True))
+
+    @every(0.05)
+    async def tick(self) -> None:
+        self.out.put(Num(value=1))
+
+
+async def test_trace_is_assembled_from_every_node():
+    async with harness("t") as h:
+        sink = await h.start_node(Sink)
+        await h.start_node(Relay)
+        await h.start_node(Source)
+        store = Store()
+        bus = MonitorBus(store)
+        await bus.connect(local_transport("t"), session=h.session)
+        try:
+            bus.watch_topic("t/demo/relayed")
+            await until(lambda: store.stream.count >= 1 and sink.seen >= 1)
+            traceparent = store.stream.samples[0].envelope.traceparent
+            assert is_sampled(traceparent)
+            trace_id = parse_trace_id(traceparent)
+
+            async def complete():
+                return len((await bus.trace(trace_id)).hops) == 2
+
+            async with asyncio.timeout(5):
+                while not await complete():
+                    await asyncio.sleep(0.05)
+            trace = await bus.trace(trace_id)
+            assert {"relay", "sink", "source"} <= set(trace.answered)
+            assert trace.nodes == ["source", "relay", "sink"]
+            assert [(r.depth, r.hop.source, r.hop.node) for r in trace.rows()] == [
+                (0, "source", "relay"),
+                (1, "relay", "sink"),
+            ]
+            assert (await bus.trace("f" * 32)).hops == []
+        finally:
+            await bus.disconnect()

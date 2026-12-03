@@ -21,9 +21,11 @@ from zenode import PresenceWatcher, Service, ServiceError, ServiceTimeout, Trans
 from zenode.codec import RawCodec
 from zenode.envelope import decode_envelope
 from zenode.msgs import health_pattern, info_pattern, log_pattern
+from zenode.msgs.trace import TraceHops, TraceQuery, trace_pattern
 from zenode.service import call_service
 
 from .state import Store, TopicSample
+from .tracing import Trace
 
 MAX_PENDING = 2000
 """Topic samples allowed in flight to the loop before new ones are dropped."""
@@ -189,6 +191,36 @@ class MonitorBus:
         except Exception as e:  # zenoh-level failure
             return CallResult(False, f"{type(e).__name__}: {e}", _ms(started), "error")
         return CallResult(True, data.decode("utf-8", "replace"), _ms(started))
+
+    # -- traces ------------------------------------------------------------------
+
+    async def trace(self, trace_id: str, timeout: float = 1.0) -> Trace:
+        """Ask every node for its hops of one trace and collect the replies."""
+        session, transport = self._session, self.transport
+        result = Trace(trace_id)
+        if session is None or transport is None:
+            result.error = "Not connected"
+            return result
+        pattern = trace_pattern(transport.namespace)
+        query = TraceQuery(trace_id=trace_id).model_dump_json().encode()
+
+        def ask() -> None:
+            for reply in session.get(pattern, payload=query, timeout=timeout):
+                sample = reply.ok
+                if sample is None:
+                    continue
+                try:
+                    answer = TraceHops.model_validate_json(sample.payload.to_bytes())
+                except ValueError:
+                    continue  # something else answering on a matching key
+                result.answered.append(answer.node)
+                result.hops.extend(answer.hops)
+
+        try:
+            await asyncio.to_thread(ask)
+        except Exception as e:  # zenoh-level failure
+            result.error = f"{type(e).__name__}: {e}"
+        return result
 
 
 def _ms(started: float) -> float:

@@ -107,10 +107,10 @@ class LogsPage(Page):
             padding=ft.Padding.symmetric(horizontal=4),
             border_radius=4,
             ink=True,
-            on_click=lambda e: self._open(r),
+            on_click=lambda e: self.open_record(r),
         )
 
-    def _open(self, r: LogRecordMsg) -> None:
+    def open_record(self, r: LogRecordMsg) -> None:
         facts = [("Node", r.node), ("Level", r.level), ("Logger", f"{r.logger}:{r.line}" if r.line else r.logger), ("Time", w.clock(r.ts_ns))]
         if r.trace:
             facts.append(("Trace", r.trace))
@@ -134,6 +134,11 @@ class LogsPage(Page):
             ),
             actions=[
                 ft.TextButton("Copy message", on_click=lambda e: self.app.copy(r.message)),
+                *(
+                    [ft.TextButton("Open trace", on_click=lambda e: (self.app.page.pop_dialog(), self.app.open_trace(r.trace)))]
+                    if r.trace
+                    else []
+                ),
                 ft.TextButton("Open node", on_click=lambda e: (self.app.page.pop_dialog(), self.app.open_node(r.node))),
                 ft.FilledButton("Close", on_click=lambda e: self.app.page.pop_dialog()),
             ],
