@@ -382,7 +382,7 @@ class Store:
         # separate entries; let each show the other side's nodes.
         for wild in [t for t in topics.values() if t.wildcard]:
             for other in topics.values():
-                if other is wild or other.wildcard or not _intersects(wild.key, other.key):
+                if other is wild or other.wildcard or not intersects(wild.key, other.key):
                     continue
                 wild.publishers |= other.publishers
                 other.subscribers |= wild.subscribers
@@ -414,7 +414,7 @@ def _previous(health: NodeHealth | None, metric: str) -> float | None:
     return health.measures.get(metric)
 
 
-def _intersects(a: str, b: str) -> bool:
+def intersects(a: str, b: str) -> bool:
     if a == b:
         return True
     if "*" not in a and "*" not in b:
