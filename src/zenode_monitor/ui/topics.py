@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import flet as ft
 
-from .. import state
+from .. import state, tracing
 from . import widgets as w
 from .overview import Page
 
@@ -24,7 +24,9 @@ FRAME_INTERVAL_S = 1 / 30
 MAX_PRETTY_CHARS = 20_000
 
 
-_ROW = "{:<12}  {:<12.12}  {:>7}  {}"
+_ROW = "{:<12}  {:<12.12}  {:>7}  {:<5}  {}"
+TRACED = "●"
+"""Marks a message whose trace was sampled, so its hops can be looked up."""
 
 
 def short_key(key: str, namespace: str) -> str:
@@ -250,7 +252,12 @@ class TopicsPage(Page):
         self.image = self._image_sample = None
         self.msg_text = self.msg_scroll = None
 
-        header = w.mono(_ROW.format("Received", "From", "Seq", "Payload"), color=w.MUTED, no_wrap=True)
+        header = w.mono(
+            _ROW.format("Received", "From", "Seq", "Trace", "Payload"),
+            color=w.MUTED,
+            no_wrap=True,
+            tooltip=f"{TRACED} in the Trace column: the message belongs to a recorded trace. Click the row, then its trace id.",
+        )
         self.detail.content = ft.Column(
             [
                 ft.Row(
@@ -363,7 +370,8 @@ class TopicsPage(Page):
             preview = f"{short_key(s.key, self.store.namespace)}  {preview}"
         # One Text per row, columns aligned by the monospace font: a row of several
         # controls made the 500-row list three times as expensive to redraw.
-        line = _ROW.format(w.clock(s.recv_ns), env.node or "–", env.seq if env.seq is not None else "–", preview)
+        traced = TRACED if env.traceparent and tracing.is_sampled(env.traceparent) else ""
+        line = _ROW.format(w.clock(s.recv_ns), env.node or "–", env.seq if env.seq is not None else "–", traced, preview)
         return ft.Container(
             content=w.mono(line, no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS),
             alignment=ft.Alignment.CENTER_LEFT,
@@ -437,11 +445,25 @@ class TopicsPage(Page):
         ]
         if s.key != self.selected:
             facts.insert(0, ("Key", s.key))
-        if env.traceparent:
-            facts.append(("Trace", env.traceparent.split("-")[1] if "-" in env.traceparent else env.traceparent))
         self.msg_facts.controls = [
             ft.Column([w.muted(label, size=11), w.mono(value, selectable=True)], spacing=0) for label, value in facts
         ]
+        if env.traceparent:
+            tp = env.traceparent
+            sampled = tracing.is_sampled(tp)
+            self.msg_facts.controls.append(
+                ft.Column(
+                    [
+                        w.muted("Trace" if sampled else "Trace (not sampled)", size=11),
+                        ft.Container(
+                            w.mono(tracing.parse_trace_id(tp) or tp, color=ft.Colors.PRIMARY),
+                            tooltip="Show where this message went",
+                            on_click=lambda e: self.app.open_trace(tp),
+                        ),
+                    ],
+                    spacing=0,
+                )
+            )
         if s.is_image:
             self._set_image(s)
             return

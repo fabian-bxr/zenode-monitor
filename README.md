@@ -31,6 +31,9 @@ uv run zenode-monitor
 - **Topics**: who publishes and subscribes, plus the live messages of the selected topic with rate and bandwidth. Click a message to keep it open; Pause stops the list.
 - **Services**: a request form generated from the service's JSON Schema (or raw JSON), the reply or error, and the calls made this session.
 - **Logs**: all nodes' log records, filtered by level, node and text.
+- **Traces**: the path of one traced message: every hop from sender to handler as a tree, with time in flight and handler time per hop, the slowest handler marked, and the log records carrying the same trace id. Open one by clicking the trace id on a topic message or a log record, or by pasting an id.
+
+Traces are read from the hop ring each node serves, so no collector is needed. That also sets the limits: a trace can only be looked up by its id, only sampled traces are recorded (`trace_ratio`), and a node forgets its hops when the ring wraps or the node stops. Use a tracing backend (`zenode[otel]` with Jaeger or Tempo) to search traces, see spans or keep history.
 
 ## Screenshots
 
@@ -38,6 +41,7 @@ uv run zenode-monitor
 |---|---|
 | **Connect** ![Connection form](docs/screenshots/connect.png) | **Node** ![Node detail with metric charts](docs/screenshots/node.png) |
 | **Topic** ![Live messages of a topic](docs/screenshots/topic.png) | **Service** ![Service request form](docs/screenshots/service.png) |
+| **Trace** ![Hops of one trace](docs/screenshots/trace.png) | |
 
 ## Releases
 
@@ -64,8 +68,9 @@ uv run pytest
 
 | Path | Role |
 |---|---|
-| `src/zenode_monitor/bus.py` | zenoh session, subscriptions, service calls |
+| `src/zenode_monitor/bus.py` | zenoh session, subscriptions, service calls, trace lookups |
 | `src/zenode_monitor/state.py` | model of the observed system, no UI code |
+| `src/zenode_monitor/tracing.py` | one trace's hops arranged as a tree |
 | `src/zenode_monitor/schema_form.py` | JSON Schema to form fields and back |
 | `src/zenode_monitor/profiles.py` | saved connections |
 | `src/zenode_monitor/ui/` | Flet pages and widgets |
